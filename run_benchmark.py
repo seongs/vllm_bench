@@ -120,11 +120,18 @@ def compile_model(compile_cfg: dict, out_dir: Path) -> None:
 
 # ---------- Serve ----------
 
-def start_serve(compiled_dir: Path, port: int, log_path: Path) -> subprocess.Popen:
+def start_serve(
+    compiled_dir: Path,
+    port: int,
+    log_path: Path,
+    extra_args: list[str] | None = None,
+) -> subprocess.Popen:
     cmd = [
         "vllm", "serve", str(compiled_dir),
         "--port", str(port),
     ]
+    if extra_args:
+        cmd += list(extra_args)
     log(f"serve  $ {' '.join(shlex.quote(c) for c in cmd)}")
     log_path.parent.mkdir(parents=True, exist_ok=True)
     f = open(log_path, "w")

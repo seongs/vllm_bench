@@ -1,0 +1,87 @@
+# aiperf(genai-perf) 백엔드용 설정.
+#
+# 사이클은 동일: compile -> vllm serve -> (docker 안 genai-perf profile) -> kill.
+# experiments / skip_when / sweep 문법은 vllm bench 버전과 같다.
+
+# 결과 엑셀 base 이름. 실행마다 _<타임스탬프> 가 붙는다.
+result_xlsx: aiperf_results.xlsx
+
+# compile 캐시 / serve 로그 (run_benchmark.py 와 공유)
+compile_root: compiled_models
+serve_port: 8000
+serve_ready_timeout: 1800
+bench_timeout: 3600
+
+# genai-perf 가 떨군 결과 모음 디렉터리 (host 쪽 경로)
+aiperf_artifact_dir: aiperf_artifacts
+
+aiperf:
+  # 도커 이미지
+  image: nvcr.io/nvidia/tritonserver:25.01-py3-sdk
+
+  # vllm serve --served-model-name 으로도 들어가고
+  # genai-perf --model 로도 들어간다. 두 쪽이 반드시 일치해야 함.
+  served_model_name: llama-3.1-8b-instruct
+
+  # HuggingFace 의 원본 tokenizer
+  tokenizer: meta-llama/Llama-3.1-8B-Instruct
+
+  service_kind: openai          # genai-perf --service-kind
+  endpoint_type: chat           # genai-perf --endpoint-type
+  url: localhost:8000           # genai-perf --url (서빙 포트와 동일)
+  streaming: true               # --streaming 플래그 부여 여부
+
+  # tokenizer 다운로드용. 환경변수 이름. 없으면 그냥 통과.
+  hf_token_env: HF_TOKEN
+
+  # HF 캐시 마운트(선택). 토크나이저 매번 다운로드 안 하고 싶을 때.
+  # hf_cache_host: /root/.cache/huggingface
+
+  # vllm serve 에 추가로 붙일 인자 (--served-model-name 은 자동)
+  # vllm_serve_extra:
+  #   - --max-model-len
+  #   - 8192
+
+  # genai-perf 에 추가로 붙일 인자
+  # aiperf_extra:
+  #   - --measurement-interval
+  #   - 60000
+
+  # docker run 에 추가로 붙일 옵션
+  # docker_extra:
+  #   - --gpus=all
+
+experiments:
+  - name: llama31-8b-aiperf-tp8-b1
+    compile:
+      model_id: meta-llama/Llama-3.1-8B-Instruct
+      rbln_batch_size: 1
+      rbln_max_seq_len: 8192
+      rbln_tensor_parallel_size: 8
+      extra_compile_kwargs:
+        rbln_attn_impl: flash_attn
+        rbln_kvcache_partition_len: 4096
+    bench:
+      - random_input_len: 1024
+        random_output_len: 128
+        num_prompts: 100
+        max_concurrency: 1
+
+  # sweep 예시 (vllm bench 버전과 동일한 문법)
+  - name: llama31-8b-aiperf-sweep
+    compile:
+      model_id: meta-llama/Llama-3.1-8B-Instruct
+      rbln_batch_size: [1, 4, 8]
+      rbln_max_seq_len: 8192
+      rbln_tensor_parallel_size: [4, 8]
+      extra_compile_kwargs:
+        rbln_attn_impl: flash_attn
+        rbln_kvcache_partition_len: 4096
+    bench:
+      random_input_len: [512, 1024]
+      random_output_len: [128, 512]
+      num_prompts: 100
+      max_concurrency: [1, 4, 8]
+    skip_when:
+      - "max_concurrency > rbln_batch_size"
+      - "random_input_len + random_output_len > rbln_max_seq_len"

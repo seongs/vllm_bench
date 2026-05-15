@@ -38,6 +38,47 @@ cd vllm_bench
 python3 run_benchmark.py --config config.yaml
 ```
 
+### aiperf(genai-perf) 백엔드 (선택)
+
+`vllm bench serve` 대신 NVIDIA `genai-perf` 를 Docker 안에서 돌려 같은 사이클로 벤치마크할 수 있습니다.
+
+```bash
+# config_aiperf.yaml 의 aiperf.image / served_model_name / tokenizer 확인 후
+python3 run_aiperf.py --config config_aiperf.yaml
+```
+
+핵심 동작:
+- `run_benchmark.py` 의 compile / serve / sweep / skip_when 로직을 그대로 import 해서 씁니다.
+- `vllm serve` 에 `--served-model-name <aiperf.served_model_name>` 을 자동 부여해 genai-perf 의 `--model` 과 일치시킵니다.
+- bench 단계만 다음으로 바뀝니다.
+  ```
+  docker run --rm --net=host \
+    -v <host_artifact_dir>:/workspace/aiperf_artifacts \
+    -e HF_TOKEN=... \
+    <image> \
+    genai-perf profile \
+      --model <served_model_name> --tokenizer <hf_id> \
+      --service-kind openai --endpoint-type chat \
+      --url localhost:<port> --streaming \
+      --concurrency <max_concurrency> --request-count <num_prompts> \
+      --synthetic-input-tokens-mean <random_input_len> --synthetic-input-tokens-stddev 0 \
+      --output-tokens-mean <random_output_len> --output-tokens-stddev 0 \
+      --output-tokens-mean-deterministic \
+      --artifact-dir <cont_run_dir>
+  ```
+- 결과는 컨테이너가 내려놓은 `profile_export_genai_perf.json` 을 파싱해 `aiperf_results_<타임스탬프>.xlsx` 한 줄에 적습니다 (`request_throughput`, `output_token_throughput`, `ttft_*`, `itl_*`, `request_latency_*` 등).
+
+config 파라미터 매핑:
+
+| run_benchmark (vllm bench) | run_aiperf (genai-perf) |
+|---|---|
+| `random_input_len` | `--synthetic-input-tokens-mean` (stddev 0) |
+| `random_output_len` | `--output-tokens-mean` (stddev 0, deterministic) |
+| `num_prompts` | `--request-count` |
+| `max_concurrency` | `--concurrency` |
+
+`genai-perf` 버전마다 인자 이름이 약간 다를 수 있어서 `config_aiperf.yaml > aiperf.aiperf_extra` 로 임의 인자를 덧붙일 수 있고, vllm serve 에도 `vllm_serve_extra` 로 추가 인자가 됩니다.
+
 ### 웹 UI (선택)
 
 같은 기능을 브라우저에서 쓰고 싶으면 Streamlit UI 를 띄울 수 있습니다.

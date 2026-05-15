@@ -13,6 +13,11 @@ app_logs/
 # Per-run results files
 results.xlsx
 results_*.xlsx
+aiperf_results.xlsx
+aiperf_results_*.xlsx
+
+# aiperf(genai-perf) artifacts
+aiperf_artifacts/
 
 # Python
 __pycache__/
