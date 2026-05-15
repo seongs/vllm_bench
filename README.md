@@ -1,0 +1,144 @@
+# vllm_bench
+
+RBLN NPU 에서 LLM 을 컴파일 → `vllm serve` 로 띄움 → `vllm bench serve` 로 벤치마크 → 종료
+사이클을 한 YAML 매트릭스로 자동화합니다. 결과는 한 실행마다 새로운 `.xlsx`
+파일에 행 단위로 누적됩니다.
+
+## 흐름
+
+```
+YAML 매트릭스
+   │  (각 필드의 list 값은 cartesian 으로 자동 전개, skip_when 으로 필터)
+   ▼
+같은 compile 키 자동 그룹핑
+   │
+   ├─ 1) optimum-rbln 컴파일 (디스크 캐시 hit 면 스킵)
+   ├─ 2) vllm serve <compiled_dir> --port 8000  (백그라운드, /v1/models 헬스체크)
+   ├─ 3) vllm bench serve … (그 compile 에 속한 bench 케이스 순차 실행)
+   └─ 4) 서빙 SIGTERM → (실패시 SIGKILL) → NPU 자원 정리
+```
+
+## 요구사항
+
+- Python 3.10+
+- `optimum-rbln`, `vllm-rbln` 가 설치돼 있고 `vllm serve` / `vllm bench serve` 가 동작하는 환경
+- Python 패키지: `pyyaml`, `requests`, `openpyxl`
+
+```bash
+pip install pyyaml requests openpyxl
+```
+
+## 빠른 시작
+
+```bash
+git clone https://github.com/seongs/vllm_bench.git
+cd vllm_bench
+
+# config.yaml 을 입맛대로 수정 후
+python3 run_benchmark.py --config config.yaml
+```
+
+실행이 끝나면 작업 디렉터리에 다음이 생깁니다.
+
+- `results_<YYYYMMDD>_<HHMMSS>.xlsx` — 이번 실행의 모든 bench 결과
+- `compiled_models/<modelname>_b<batch>_s<seq>_tp<tp>_<hash>/` — 캐시된 컴파일 결과 (다음 실행에서 재사용)
+- `bench_raw/bench_<...>.json` — `vllm bench serve` 가 떨군 raw JSON
+- `serve_logs/serve_<...>.log` — 그 사이클의 `vllm serve` 로그
+
+## config.yaml
+
+전역 설정:
+
+| 키 | 기본값 | 설명 |
+|---|---|---|
+| `result_xlsx` | `results.xlsx` | 결과 엑셀의 base 이름. 실제 파일은 `<stem>_<타임스탬프><ext>` |
+| `compile_root` | `compiled_models` | 컴파일 결과를 모아둘 루트 |
+| `bench_result_dir` | `bench_raw` | `vllm bench serve` JSON 보관 경로 |
+| `serve_port` | `8000` | `vllm serve` 포트 |
+| `serve_ready_timeout` | `1800` | 서빙 ready 대기 최대 시간(초) |
+| `bench_timeout` | `3600` | bench 한 번의 최대 실행 시간(초) |
+
+### experiment 한 개
+
+```yaml
+experiments:
+  - name: llama31-8b-tp8-b1
+    compile:
+      model_id: meta-llama/Llama-3.1-8B-Instruct
+      rbln_batch_size: 1
+      rbln_max_seq_len: 8192
+      rbln_tensor_parallel_size: 8
+      extra_compile_kwargs:           # optional, dict 통째로 캐시 키에 포함
+        rbln_attn_impl: flash_attn
+        rbln_kvcache_partition_len: 4096
+    bench:
+      - random_input_len: 1024
+        random_output_len: 128
+        num_prompts: 100
+        max_concurrency: 1
+```
+
+### Sweep — 어느 필드든 list 가능
+
+`compile` / `bench` 의 어떤 필드든 list 를 주면 cartesian 으로 자동 전개됩니다.
+같은 compile 키(=같은 디렉터리 이름) 가 나오는 조합은 자동으로 묶여서 컴파일/서빙은 한 번만 수행하고, 그 안의 모든 bench 케이스를 순차 실행합니다.
+
+```yaml
+- name: llama31-8b-sweep
+  compile:
+    model_id: meta-llama/Llama-3.1-8B-Instruct
+    rbln_batch_size: [1, 4, 8]
+    rbln_max_seq_len: [8192, 16384]
+    rbln_tensor_parallel_size: [4, 8]
+    extra_compile_kwargs:
+      rbln_attn_impl: flash_attn
+      rbln_kvcache_partition_len: 4096
+  bench:
+    random_input_len: [512, 1024]
+    random_output_len: [128, 512]
+    num_prompts: 100
+    max_concurrency: [1, 4, 8]
+  skip_when:
+    - "max_concurrency > rbln_batch_size"
+    - "random_input_len + random_output_len > rbln_max_seq_len"
+```
+
+`bench` 는 dict (위처럼 sweep) 또는 list-of-dict (각 항목이 개별 sweep) 둘 다 허용합니다.
+
+### skip_when
+
+각 식은 Python 표현식으로 평가되며 변수는 compile/bench 필드명을 그대로 사용합니다.
+하나라도 True 인 조합은 실행 전에 스킵되고 사유가 로그에 찍힙니다.
+
+자주 쓰는 패턴:
+
+```yaml
+skip_when:
+  - "max_concurrency > rbln_batch_size"                       # 배치 초과 동시성
+  - "random_input_len + random_output_len > rbln_max_seq_len" # 시퀀스 초과
+  - "num_prompts < max_concurrency"                           # 프롬프트 부족
+```
+
+## 결과 엑셀 컬럼
+
+`run_benchmark.py:28` 의 `COLUMNS` 가 헤더입니다. 핵심:
+
+- 입력: `experiment`, `model_id`, `rbln_batch_size`, `rbln_max_seq_len`, `rbln_tensor_parallel_size`, `extra_compile_kwargs`, `random_input_len`, `random_output_len`, `num_prompts`, `max_concurrency`
+- 결과: `duration_s`, `completed`, `total_input_tokens`, `total_output_tokens`, `request_throughput`, `output_throughput`, `total_token_throughput`
+- 지연(ms): `mean/median/p99` × `ttft / itl / tpot / e2el`
+- 메타: `compiled_dir`, `bench_json` (raw JSON 경로), `status` (`ok` / `compile_error` / `serve_error` / `bench_error`), `error`
+
+실패한 케이스도 상태 코드와 에러 메시지가 한 행으로 기록되므로 어떤 조합이 빠졌는지 파악하기 쉽습니다.
+
+## 컴파일 캐시
+
+컴파일 디렉터리 이름은 `<model_basename>_b<batch>_s<seq>_tp<tp>_<extra_hash>` 입니다.
+`extra_compile_kwargs` 도 해시에 포함되므로 attention impl 이나 kv partition 길이가 바뀌면 자동으로 새 디렉터리가 만들어집니다. 동일 키가 들어오면 컴파일을 건너뛰고 그대로 서빙합니다.
+
+지우고 싶을 땐 디렉터리만 삭제하면 됩니다 — `compiled_models/` 전체가 `.gitignore` 에 들어 있어 repo 에는 영향 없습니다.
+
+## 트러블슈팅
+
+- **`vllm serve` 가 ready 안 됨** — `serve_logs/serve_*.log` 를 먼저 확인하세요. RBLN 디바이스 점유 충돌이 흔한 원인입니다.
+- **이전 서빙이 살아있어서 포트 충돌** — `pkill -f 'vllm serve'` 후 재실행.
+- **NPU 가 다음 사이클에서 안 풀림** — 종료 후 `sleep 5` 가 있으나 부족하면 `stop_serve` 의 대기 시간(`run_benchmark.py:151`)을 늘리세요.
