@@ -21,7 +21,7 @@ YAML 매트릭스
 ## 요구사항
 
 - Python 3.10+
-- `optimum-rbln`, `vllm-rbln` 가 설치돼 있고 `vllm serve` / `vllm bench serve` 가 동작하는 환경
+- `optimum-rbln`, `vllm-rbln` , `rebel-compiler` 가 설치돼 있고 `vllm serve` / `vllm bench serve` 가 동작하는 환경
 - Python 패키지: `pyyaml`, `requests`, `openpyxl`
 
 ```bash
@@ -37,6 +37,22 @@ cd vllm_bench
 # config.yaml 을 입맛대로 수정 후
 python3 run_benchmark.py --config config.yaml
 ```
+
+### 웹 UI (선택)
+
+같은 기능을 브라우저에서 쓰고 싶으면 Streamlit UI 를 띄울 수 있습니다.
+
+```bash
+pip install streamlit pandas plotly
+streamlit run app.py
+```
+
+탭 3개:
+- **Config** — `config.yaml` 을 편집/저장하고 sweep 매트릭스를 dry-run 프리뷰 (실행될 조합 + skip 사유 표).
+- **Run** — Start 누르면 `run_benchmark.py` 가 subprocess 로 실행되고 로그가 실시간으로 스트림됩니다. Stop 으로 중간 종료 가능.
+- **Results** — `results_*.xlsx` 들을 다중 선택해서 한 표로 합쳐 보고, status/model/tp/batch 로 필터, X/Y/색 축 골라 그래프 (Plotly).
+
+CLI 와 같은 코드(`run_benchmark.py`)를 그대로 호출하므로 두 진입점 결과가 동일합니다.
 
 실행이 끝나면 작업 디렉터리에 다음이 생깁니다.
 

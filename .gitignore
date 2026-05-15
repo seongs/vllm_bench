@@ -7,6 +7,9 @@ bench_raw/
 # vllm serve logs (per-run)
 serve_logs/
 
+# Streamlit UI 의 subprocess 로그
+app_logs/
+
 # Per-run results files
 results.xlsx
 results_*.xlsx
