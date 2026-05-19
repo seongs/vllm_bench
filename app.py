@@ -20,7 +20,7 @@ import plotly.express as px
 import streamlit as st
 import yaml
 
-from run_benchmark import expand_grid, plan_experiment
+from run_vllm_bench import expand_grid, plan_experiment
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_CONFIG = ROOT / "config.yaml"

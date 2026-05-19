@@ -45,7 +45,7 @@ experiments:
     bench:
       random_input_len: [512, 1024]
       random_output_len: [128, 512]
-      num_prompts: 20
+      num_prompts: 12
       max_concurrency: [1, 4, 8]
     skip_when:
       - "max_concurrency > rbln_batch_size"

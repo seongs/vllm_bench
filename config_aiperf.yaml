@@ -52,26 +52,26 @@ aiperf:
   #   - --gpus=all
 
 experiments:
-  - name: llama31-8b-aiperf-tp8-b1
-    compile:
-      model_id: meta-llama/Llama-3.1-8B-Instruct
-      rbln_batch_size: 1
-      rbln_max_seq_len: 8192
-      rbln_tensor_parallel_size: 8
-      extra_compile_kwargs:
-        rbln_attn_impl: flash_attn
-        rbln_kvcache_partition_len: 4096
-    bench:
-      - random_input_len: 1024
-        random_output_len: 128
-        num_prompts: 100
-        max_concurrency: 1
+  # - name: llama31-8b-aiperf-tp8-b1
+  #   compile:
+  #     model_id: meta-llama/Llama-3.1-8B-Instruct
+  #     rbln_batch_size: 1
+  #     rbln_max_seq_len: 8192
+  #     rbln_tensor_parallel_size: 8
+  #     extra_compile_kwargs:
+  #       rbln_attn_impl: flash_attn
+  #       rbln_kvcache_partition_len: 4096
+  #   bench:
+  #     - random_input_len: 1024
+  #       random_output_len: 128
+  #       num_prompts: 100
+  #       max_concurrency: 1
 
   # sweep 예시 (vllm bench 버전과 동일한 문법)
   - name: llama31-8b-aiperf-sweep
     compile:
       model_id: meta-llama/Llama-3.1-8B-Instruct
-      rbln_batch_size: [1, 4, 8]
+      rbln_batch_size: [4, 8]
       rbln_max_seq_len: 8192
       rbln_tensor_parallel_size: [4, 8]
       extra_compile_kwargs:
@@ -80,8 +80,8 @@ experiments:
     bench:
       random_input_len: [512, 1024]
       random_output_len: [128, 512]
-      num_prompts: 100
-      max_concurrency: [1, 4, 8]
+      num_prompts: 8
+      max_concurrency: [4, 8]
     skip_when:
       - "max_concurrency > rbln_batch_size"
       - "random_input_len + random_output_len > rbln_max_seq_len"
