@@ -35,7 +35,7 @@ git clone https://github.com/seongs/vllm_bench.git
 cd vllm_bench
 
 # config.yaml 을 입맛대로 수정 후
-python3 run_benchmark.py --config config.yaml
+python3 run_vllm_bench.py --config config.yaml
 ```
 
 ### aiperf(genai-perf) 백엔드 (선택)
@@ -48,36 +48,89 @@ python3 run_aiperf.py --config config_aiperf.yaml
 ```
 
 핵심 동작:
-- `run_benchmark.py` 의 compile / serve / sweep / skip_when 로직을 그대로 import 해서 씁니다.
-- `vllm serve` 에 `--served-model-name <aiperf.served_model_name>` 을 자동 부여해 genai-perf 의 `--model` 과 일치시킵니다.
-- bench 단계만 다음으로 바뀝니다.
+- `run_vllm_bench.py` 의 compile / serve / sweep / skip_when 로직을 그대로 import 해서 씁니다.
+- `vllm serve` 에 `--served-model-name <aiperf.served_model_name>` 을 자동 부여하고, 매 사이클 `/v1/models` 로 **실제 등록된 ID** 를 다시 가져와 genai-perf 의 `--model` 로 넘깁니다 (vllm-rbln 일부 빌드에서 `--served-model-name` 이 무시되는 케이스 방어).
+- bench 단계는 다음과 같이 바뀝니다 (`service_kind: openai` 기준).
   ```
   docker run --rm --net=host \
     -v <host_artifact_dir>:/workspace/aiperf_artifacts \
     -e HF_TOKEN=... \
     <image> \
     genai-perf profile \
-      --model <served_model_name> --tokenizer <hf_id> \
+      --model <id from /v1/models> --tokenizer <hf_id> \
       --service-kind openai --endpoint-type chat \
       --url localhost:<port> --streaming \
       --concurrency <max_concurrency> --request-count <num_prompts> \
       --synthetic-input-tokens-mean <random_input_len> --synthetic-input-tokens-stddev 0 \
       --output-tokens-mean <random_output_len> --output-tokens-stddev 0 \
-      --output-tokens-mean-deterministic \
+      --extra-inputs max_tokens:<random_output_len> \
+      --extra-inputs ignore_eos:true \
       --artifact-dir <cont_run_dir>
   ```
-- 결과는 컨테이너가 내려놓은 `profile_export_genai_perf.json` 을 파싱해 `aiperf_results_<타임스탬프>.xlsx` 한 줄에 적습니다 (`request_throughput`, `output_token_throughput`, `ttft_*`, `itl_*`, `request_latency_*` 등).
+  - `--output-tokens-mean-deterministic` 은 `service_kind` 가 `triton`/`tensorrtllm_engine` 일 때만 자동으로 붙습니다 (OpenAI 계열은 미지원).
+  - OpenAI 계열에서는 `aiperf.force_output_tokens: true` (기본값) 이면 위처럼 `max_tokens` + `ignore_eos` 를 request body 에 주입해 출력 길이를 강제합니다 (vllm 확장).
+  - bench 사이에 자동으로 `aiperf.inter_bench_sleep_s` (기본 10초) 휴식 + 실패 시 `aiperf.bench_retries` (기본 1회) 재시도.
+- 결과는 컨테이너가 내려놓은 `profile_export_genai_perf.json` 을 파싱해 `aiperf_results_<타임스탬프>.xlsx` 한 줄에 적습니다 (`request_throughput`, `output_token_throughput`, `ttft_*`, `itl_*`, `request_latency_*`, `input_seq_len_avg`, `output_seq_len_avg` 등).
 
 config 파라미터 매핑:
 
-| run_benchmark (vllm bench) | run_aiperf (genai-perf) |
+| run_vllm_bench (vllm bench) | run_aiperf (genai-perf) |
 |---|---|
 | `random_input_len` | `--synthetic-input-tokens-mean` (stddev 0) |
-| `random_output_len` | `--output-tokens-mean` (stddev 0, deterministic) |
+| `random_output_len` | `--output-tokens-mean` (stddev 0) + `max_tokens`/`ignore_eos` 주입 |
 | `num_prompts` | `--request-count` |
 | `max_concurrency` | `--concurrency` |
 
-`genai-perf` 버전마다 인자 이름이 약간 다를 수 있어서 `config_aiperf.yaml > aiperf.aiperf_extra` 로 임의 인자를 덧붙일 수 있고, vllm serve 에도 `vllm_serve_extra` 로 추가 인자가 됩니다.
+#### HF_TOKEN
+
+gated tokenizer (예: `meta-llama/...`) 라면 토큰이 필요합니다. 우선순위 (위쪽이 우선):
+
+1. `aiperf.hf_token: hf_...` — config 에 직접 (git 커밋 주의)
+2. `aiperf.hf_token_file: /path/to/token` — 파일에서 읽기
+3. 환경변수 — 기본 `HF_TOKEN`, `aiperf.hf_token_env` 로 변수명 변경 가능
+
+세 군데 모두 없으면 시작 시 경고 한 줄을 띄웁니다.
+
+#### use_server_token_count (선택)
+
+genai-perf 가 응답 텍스트를 재토크나이즈하는 대신 서버의 `usage.completion_tokens` 를 그대로 쓰게 하려면:
+
+```yaml
+aiperf:
+  use_server_token_count: true
+```
+
+자동으로 `--use-server-token-count` 와 (스트리밍이면) `--extra-inputs stream_options:{"include_usage":true}` 가 같이 붙습니다. 단, 이 플래그는 비교적 최근 genai-perf 버전에서만 지원됩니다 (`tritonserver:25.01-py3-sdk` 에 들어있는 0.0.10 에는 없음). 미지원 버전이면 bench 가 `unrecognized arguments` 로 실패하므로 그땐 false 로 두거나 SDK 이미지 태그를 더 새 걸로 올리세요.
+
+#### 그 외 확장 인자
+
+- `aiperf.aiperf_extra` — `genai-perf profile` 에 임의 인자 추가
+- `aiperf.vllm_serve_extra` — `vllm serve` 에 임의 인자 추가
+- `aiperf.docker_extra` — `docker run` 자체에 옵션 추가
+
+### PPT 리포트 생성 (선택)
+
+벤치 끝난 뒤 결과 엑셀을 metric 별 슬라이드로 묶고 싶을 때.
+
+```bash
+pip install matplotlib python-pptx pandas openpyxl
+python3 make_pptx.py --xlsx aiperf_results_20260518_154432.xlsx
+# → aiperf_results_20260518_154432.pptx 생성
+
+# 출력/제목 지정
+python3 make_pptx.py \
+  --xlsx aiperf_results_xxx.xlsx \
+  --output report.pptx \
+  --title "Llama 3.1 8B aiperf sweep"
+```
+
+각 metric (request_throughput / output_token_throughput / ttft_* / itl_* / request_latency_*) 마다 슬라이드 1장:
+- **X = `max_concurrency`** (값이 2종 이상이면 log2 스케일)
+- **Y = 해당 metric**
+- **선** = (compile group `b<batch>_tp<tp>_s<seq>`) × (`in<in>/out<out>`)
+  - 색은 compile group, 마커는 (in,out)
+
+`results_*.xlsx` (vllm bench) 와 `aiperf_results_*.xlsx` (aiperf) 둘 다 자동 인식합니다 — 채워진 컬럼만 그립니다. 어떤 metric 을 슬라이드로 만들지는 `make_pptx.py:25` 의 `METRICS` 리스트에서 조정.
 
 ### 웹 UI (선택)
 
@@ -90,10 +143,10 @@ streamlit run app.py
 
 탭 3개:
 - **Config** — `config.yaml` 을 편집/저장하고 sweep 매트릭스를 dry-run 프리뷰 (실행될 조합 + skip 사유 표).
-- **Run** — Start 누르면 `run_benchmark.py` 가 subprocess 로 실행되고 로그가 실시간으로 스트림됩니다. Stop 으로 중간 종료 가능.
+- **Run** — Start 누르면 `run_vllm_bench.py` 가 subprocess 로 실행되고 로그가 실시간으로 스트림됩니다. Stop 으로 중간 종료 가능.
 - **Results** — `results_*.xlsx` 들을 다중 선택해서 한 표로 합쳐 보고, status/model/tp/batch 로 필터, X/Y/색 축 골라 그래프 (Plotly).
 
-CLI 와 같은 코드(`run_benchmark.py`)를 그대로 호출하므로 두 진입점 결과가 동일합니다.
+CLI 와 같은 코드(`run_vllm_bench.py`)를 그대로 호출하므로 두 진입점 결과가 동일합니다.
 
 실행이 끝나면 작업 디렉터리에 다음이 생깁니다.
 
@@ -178,7 +231,7 @@ skip_when:
 
 ## 결과 엑셀 컬럼
 
-`run_benchmark.py:28` 의 `COLUMNS` 가 헤더입니다. 핵심:
+`run_vllm_bench.py:28` 의 `COLUMNS` 가 헤더입니다. 핵심:
 
 - 입력: `experiment`, `model_id`, `rbln_batch_size`, `rbln_max_seq_len`, `rbln_tensor_parallel_size`, `extra_compile_kwargs`, `random_input_len`, `random_output_len`, `num_prompts`, `max_concurrency`
 - 결과: `duration_s`, `completed`, `total_input_tokens`, `total_output_tokens`, `request_throughput`, `output_throughput`, `total_token_throughput`
@@ -198,4 +251,6 @@ skip_when:
 
 - **`vllm serve` 가 ready 안 됨** — `serve_logs/serve_*.log` 를 먼저 확인하세요. RBLN 디바이스 점유 충돌이 흔한 원인입니다.
 - **이전 서빙이 살아있어서 포트 충돌** — `pkill -f 'vllm serve'` 후 재실행.
-- **NPU 가 다음 사이클에서 안 풀림** — 종료 후 `sleep 5` 가 있으나 부족하면 `stop_serve` 의 대기 시간(`run_benchmark.py:151`)을 늘리세요.
+- **NPU 가 다음 사이클에서 안 풀림** — 종료 후 `sleep 5` 가 있으나 부족하면 `stop_serve` (`run_vllm_bench.py:165`) 의 대기 시간을 늘리세요.
+- **aiperf 가 OpenAI 모델 404** — vllm 의 실제 등록 ID 와 genai-perf `--model` 이 안 맞을 때. `run_aiperf.py` 는 매 사이클 `/v1/models` 로 다시 가져가지만, 수동으로 돌릴 땐 먼저 `curl http://localhost:8000/v1/models` 로 확인하세요.
+- **aiperf: gated repo 401** — `HF_TOKEN` 미설정. 위 [HF_TOKEN](#hf_token) 참고.
