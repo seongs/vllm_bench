@@ -19,6 +19,9 @@ aiperf_results_*.xlsx
 # aiperf(genai-perf) artifacts
 aiperf_artifacts/
 
+# Generated PPTX reports
+*.pptx
+
 # Python
 __pycache__/
 *.pyc

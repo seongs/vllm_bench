@@ -108,7 +108,7 @@ with tab_run:
         log_path = log_dir / f"run_{ts}.log"
         f = open(log_path, "w", buffering=1)  # line-buffered
         p = subprocess.Popen(
-            ["python3", "-u", str(ROOT / "run_benchmark.py"),
+            ["python3", "-u", str(ROOT / "run_vllm_bench.py"),
              "--config", cfg_path_str],
             stdout=f,
             stderr=subprocess.STDOUT,
